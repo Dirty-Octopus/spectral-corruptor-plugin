@@ -21,6 +21,7 @@ private:
     void timerCallback() override;
     void applyUiScale();
     double uiScale { 1.0 };
+    bool applyingScale {};
     SpectralCrrptProcessor& processorRef;
     std::unique_ptr<scrr::gui::EditorContent> content;
 

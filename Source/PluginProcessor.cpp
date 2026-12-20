@@ -12,6 +12,17 @@
 namespace {
 const juce::String chainNames[] = { "modules", "ch1", "ch2", "ch3", "ch4" };
 constexpr int maxModulesPerChain = 32;
+// Keep the sequence separate from the automatable slice count. Loading a
+// legacy preset or malformed pattern always restores the original 1234 cycle.
+scrr::dsp::ChannelSequence readChannelSequence (const juce::String& digits)
+{
+    scrr::dsp::ChannelSequence result;
+    if (digits.isEmpty() || digits.length() > result.maxLength || ! digits.containsOnly ("1234")) return result;
+    result.length = digits.length();
+    for (int i = 0; i < result.length; ++i)
+        result.channels[(size_t) i] = (int) digits[i] - '1';
+    return result;
+}
 int stageInsertion (const juce::ValueTree& chain, const juce::ValueTree& module, int requested)
 {
     if (module["type"].toString() == "Notes") return juce::jlimit (0, chain.getNumChildren(), requested < 0 ? chain.getNumChildren() : requested);
@@ -156,6 +167,7 @@ void SpectralCrrptProcessor::parameterChanged (const juce::String&, float)
 void SpectralCrrptProcessor::publishRack (bool structural)
 {
     auto next = std::make_shared<RackSnapshot>();
+    next->channelSequence = channelSequence;
     const auto previous = std::atomic_load (&publishedRack);
     for (int i = 0; i < 5; ++i)
     {
@@ -253,6 +265,7 @@ void SpectralCrrptProcessor::consumeRack()
     for (int i = 0; i < 5; ++i)
         spectralProcessor.updateModuleChain (i, next->chains[(size_t) i]);
     spectralProcessor.setFormulaPrograms (next->formulaPrograms);
+    spectralProcessor.setChannelSequence (next->channelSequence);
     spectralProcessor.setMacroMappings (next->mappings);
     modulationEngine.configure (next->sources, next->mappings);
     appliedRack = std::move (next);
@@ -262,6 +275,24 @@ juce::ValueTree SpectralCrrptProcessor::getModuleChain (int channel) const
 {
     const juce::ScopedLock lock (stateLock);
     return rackState.getChildWithName (chainNames[juce::jlimit (0, 4, channel)]).createCopy();
+}
+
+scrr::dsp::ChannelSequence SpectralCrrptProcessor::getChannelSequence() const
+{
+    return std::atomic_load (&publishedRack)->channelSequence;
+}
+
+void SpectralCrrptProcessor::setChannelSequence (const scrr::dsp::ChannelSequence& next)
+{
+    if (next.length < 1 || next.length > next.maxLength) return;
+    for (int i = 0; i < next.length; ++i)
+        if (next.channels[(size_t) i] < 0 || next.channels[(size_t) i] > 3) return;
+    const juce::ScopedLock lock (stateLock);
+    if (channelSequence == next) return;
+    recordUndoState();
+    channelSequence = next;
+    presetDirty.store (true);
+    publishRack (false);
 }
 
 void SpectralCrrptProcessor::addModule (int channel, const juce::String& type)
@@ -287,9 +318,10 @@ bool SpectralCrrptProcessor::randomizePreset (int effectCount, juce::int64 seed)
     for (int ch = 1; ch <= 4; ++ch)
         for (auto module : rackState.getChildWithName (chainNames[ch]))
             if (module["type"].toString() == "Notes") --capacity[(size_t) (ch - 1)];
-    const int slices = juce::roundToInt (apvts.getRawParameterValue (scrr::params::id::freqSplitNumSplits)->load());
+    const auto& splitId = scrr::params::id::freqSplitNumSplits;
+    const int slices = juce::roundToInt (getEffectiveValue (0, {}, splitId, apvts.getRawParameterValue (splitId)->load()));
     const double rate = getSampleRate() > 0 ? getSampleRate() : 48000.0;
-    auto generated = scrr::RandomPreset::generate (effectCount, seed, slices, juce::jmin ((double) getFrequencyLimit(), rate * .5), capacity);
+    auto generated = scrr::RandomPreset::generate (effectCount, seed, slices, juce::jmin ((double) getFrequencyLimit(), rate * .5), capacity, channelSequence);
     if (generated.effectCount == 0) return false;
     recordUndoState();
     for (int ch = 1; ch <= 4; ++ch)
@@ -512,6 +544,12 @@ juce::ValueTree SpectralCrrptProcessor::copyPresetState()
 {
     const juce::ScopedLock lock (stateLock);
     auto result = apvts.copyState();
+    if (! channelSequence.isDefault())
+    {
+        juce::String digits;
+        for (int i = 0; i < channelSequence.length; ++i) digits << channelSequence.channels[(size_t) i] + 1;
+        result.setProperty ("channelSequence", digits, nullptr);
+    }
     result.removeChild (result.getChildWithName ("presetRecovery"), nullptr);
     result.removeChild (result.getChildWithName ("presetResetBaseline"), nullptr);
     for (const auto& name : chainNames)
@@ -772,6 +810,7 @@ bool SpectralCrrptProcessor::applyPreset (const juce::ValueTree& preset)
     if (preset.hasType ("PARAMS"))
     {
         auto globals = preset.createCopy();
+        globals.removeProperty ("channelSequence", nullptr);
         for (const auto& name : chainNames) globals.removeChild (globals.getChildWithName (name), nullptr);
         globals.removeProperty ("presetName", nullptr);
         globals.removeProperty ("presetDirty", nullptr);
@@ -822,6 +861,7 @@ bool SpectralCrrptProcessor::applyPreset (const juce::ValueTree& preset)
     }
     modulatorRevision.fetch_add (1);
     rackState = nextRack;
+    channelSequence = readChannelSequence (preset["channelSequence"].toString());
     restoreMacroMappings (preset.getChildWithName ("macroMappings"), restoredIds);
     // Replace retired per-effect seed/rate random switches with editable sources.
     for (int ch = 1; ch <= 4; ++ch)

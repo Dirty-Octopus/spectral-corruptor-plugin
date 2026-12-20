@@ -37,8 +37,22 @@ public:
         frequencyLimit.setComponentID ("spectral-frequency-limit"); frequencyLimit.addItemList (scrr::params::choice::frequencyLimit, 1);
         frequencyLimit.setSelectedItemIndex (2, juce::dontSendNotification); frequencyLimit.setEnabled (state != nullptr);
         if (state) frequencyAttachment = std::make_unique<juce::AudioProcessorValueTreeState::ComboBoxAttachment> (*state, scrr::params::id::frequencyLimit, frequencyLimit);
-        uiScale.setComponentID ("ui-scale"); for (int p = 25; p <= 200; p += 25) uiScale.addItem (juce::String (p) + "%", p);
-        uiScale.onChange = [this] { UiScale::set (uiScale.getSelectedId()); saved = UiScale::write (UiScale::get(), preference.getSiblingFile ("scale.txt")); repaint(); };
+        uiScale.setComponentID ("ui-scale");
+        uiScale.setEditableText (true);
+        for (int p = UiScale::minimum; p <= UiScale::maximum; p += 25)
+            uiScale.addItem (juce::String (p) + "%", p);
+        uiScale.onChange = [this]
+        {
+            // Typed percentages need not have a corresponding menu ID.
+            const int percent = UiScale::parse (uiScale.getText(), 0);
+            if (percent != 0)
+            {
+                UiScale::set (percent);
+                saved = UiScale::write (percent, preference.getSiblingFile ("scale.txt"));
+            }
+            displayScale();
+            repaint();
+        };
         randomPresetCount.setComponentID ("random-preset-effect-count");
         for (int count = 1; count <= 12; ++count) randomPresetCount.addItem (juce::String (count), count);
         randomPresetCount.onChange = [this]
@@ -106,6 +120,12 @@ public:
     void visibilityChanged() override { if (! isShowing()) dismissPalette(); }
     void tick()
     {
+        // The inline label is modal while typing and ComboBox posts its change
+        // asynchronously. A second editor must not replace either draft.
+        if (shownScale != UiScale::get() && ! uiScale.isPopupActive()
+            && ! uiScale.isParentOf (getCurrentlyModalComponent())
+            && (shownScale == 0 || uiScale.getText() == juce::String (shownScale) + "%"))
+            displayScale();
         if (! randomPresetCount.isPopupActive()) randomPresetCount.setSelectedId (RandomPresetSettings::get(), juce::dontSendNotification);
         if (! formulaWindow.isPopupActive()) formulaWindow.setSelectedId ((int) FormulaWindowPreferences::get(), juce::dontSendNotification);
         if (loadedThemeRevision != ThemeProfiles::get().revision())
@@ -137,7 +157,8 @@ public:
     {
         loadColours();
         language.setSelectedId (PromptLanguage::get() == PromptLanguage::Language::chinese ? 2 : 1, juce::dontSendNotification);
-        uiScale.setSelectedId (UiScale::get(), juce::dontSendNotification);
+        uiScale.setTooltip (txt ("Type a whole percentage and press Enter, or use the arrow to choose a size. Escape cancels.",
+                                 u8"输入整数百分比后按回车，或点击箭头选择缩放比例。按 Esc 取消。"));
         randomPresetCount.setSelectedId (RandomPresetSettings::get(), juce::dontSendNotification);
         formulaWindow.changeItemText (1, txt ("Native system window", u8"系统窗口"));
         formulaWindow.changeItemText (2, txt ("Inside plugin window", u8"插件内窗口"));
@@ -176,7 +197,8 @@ public:
         auto prose = [&] (const juce::String& text, int y, int h) { g.setColour (Theme::dim()); g.setFont (Theme::font (12)); g.drawFittedText (text, {24,y,getWidth()-48,h}, juce::Justification::topLeft, 8); };
         if (page == 0)
         {
-            label (promptText ("PROMPT LANGUAGE"), 110); label (promptText ("SPECTRAL FREQUENCY LIMIT"), 173); label (promptText ("UI SCALE"), 236);
+            label (promptText ("PROMPT LANGUAGE"), 110); label (promptText ("SPECTRAL FREQUENCY LIMIT"), 173);
+            label (promptText ("UI SCALE") + txt ("   /   TYPE 25-200% OR PICK A SIZE", u8"   /   输入 25%-200% 的整数或从列表选择"), 236);
             label (txt ("RANDOM PRESET / EFFECT COUNT", u8"随机预设 / 效果数量"), 299);
             label (txt ("FORMULA / LARGE EDITOR WINDOW", u8"FORMULA / 大编辑窗口"), 362);
             prose (txt ("One recovery slot per instance, saved with your DAW project. Restore replaces the current edits and can be undone.", u8"每个实例保留一份恢复缓存，随 DAW 工程保存。恢复会替换当前编辑，可撤销。"), 432, 38);
@@ -218,6 +240,11 @@ public:
     }
 private:
     static juce::String txt (const char* en,const char* zh) { return juce::String::fromUTF8(PromptLanguage::get()==PromptLanguage::Language::chinese?zh:en); }
+    void displayScale()
+    {
+        shownScale = UiScale::get();
+        uiScale.setText (juce::String (shownScale) + "%", juce::dontSendNotification);
+    }
     void refreshColourPreview (int index)
     {
         juce::uint32 value {};
@@ -270,7 +297,7 @@ private:
     std::array<ColourPreviewButton, ThemeProfiles::count> swatches;
     juce::Component::SafePointer<juce::CallOutBox> paletteCallout;
     juce::Component::SafePointer<ColourPaletteEditor> paletteEditor;
-    int activePaletteSlot { -1 };
+    int activePaletteSlot { -1 }, shownScale {};
     bool saved{true};int page{};juce::String colourMessage,updateError;
     uint64_t loadedThemeRevision {}; bool colourDraftDirty {};
     std::unique_ptr<juce::AudioProcessorValueTreeState::ComboBoxAttachment> frequencyAttachment;

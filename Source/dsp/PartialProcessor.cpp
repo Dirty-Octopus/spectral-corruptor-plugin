@@ -2,7 +2,6 @@
 // Copyright (c) 2026 Dirty Octopus
 
 #include "PartialProcessor.h"
-#include "FrequencySplit.h"
 #include <juce_dsp/juce_dsp.h>
 #include <algorithm>
 #include <cmath>
@@ -203,6 +202,13 @@ void PartialProcessor::reset() noexcept
     if (workspace) for (auto& frame : workspace->oscillatorFrames) std::fill (frame.begin(), frame.end(), 0.0f);
 }
 
+void PartialProcessor::resetSlice (int slice) noexcept
+{
+    if (slice < 0 || slice >= maxSlices) return;
+    for (auto& channel : state) channel[(size_t) slice] = {};
+    mappedAnchors[(size_t) slice] = 0;
+}
+
 void PartialProcessor::beginBlock() noexcept
 {
     frameCursors = {};
@@ -325,7 +331,7 @@ void PartialProcessor::updateRouting (int slices, float crossfade, double hostRa
 
 void PartialProcessor::process (const std::complex<float>* source, Routes destinations, int bins,
                                 int sliceCount, float crossfade, double hostRate,
-                                float frequencyLimit, int channel) noexcept
+                                float frequencyLimit, int channel, const ChannelSequence& sequence) noexcept
 {
     if (source == nullptr || bins < 2) return;
     for (const auto* destination : destinations) if (destination == nullptr) return;
@@ -337,7 +343,7 @@ void PartialProcessor::process (const std::complex<float>* source, Routes destin
         && assignments.size() == (size_t) bins && ! workspace->oscillatorFrames[3].empty();
     if (! prepared || slices == 1 || ! hasActiveStages())
     {
-        const FrequencySplit splitter (hostRate, slices, crossfade);
+        const FrequencySplit splitter (hostRate, slices, crossfade, sequence);
         for (int b = 0; b < bins; ++b)
         {
             const auto weights = splitter.weightsForBin (b, bins, sampleRate);
@@ -364,16 +370,17 @@ void PartialProcessor::process (const std::complex<float>* source, Routes destin
     const double smoothing = 1.0 - std::exp (-(double) hopSize / (sampleRate * 0.01));
     std::array<bool, 4> containsOscillators {};
     for (auto& frame : workspace->oscillatorFrames) std::fill (frame.begin(), frame.end(), 0.0f);
-    destinations[0][0] = finiteSample (source[0]);
-    destinations[0][bins - 1] = finiteSample (source[bins - 1]);
+    auto* endpoints = destinations[(size_t) sequence.channelForSlice (0)];
+    endpoints[0] = finiteSample (source[0]);
+    endpoints[bins - 1] = finiteSample (source[bins - 1]);
 
-    // Frequencies the host has excluded from processing retain the legacy split
+    // Frequencies the host has excluded from processing retain the selected split
     // routing, independently of any band translations below the limit.
     for (int b = std::max (1, lastInputBin + 1); b < bins - 1; ++b)
     {
         const auto& a = assignments[(size_t) b];
-        add (destinations[(size_t) (a.first % 4)][b], finiteSample (source[b]) * a.a);
-        if (a.second >= 0) add (destinations[(size_t) (a.second % 4)][b], finiteSample (source[b]) * a.b);
+        add (destinations[(size_t) sequence.channelForSlice (a.first)][b], finiteSample (source[b]) * a.a);
+        if (a.second >= 0) add (destinations[(size_t) sequence.channelForSlice (a.second)][b], finiteSample (source[b]) * a.b);
     }
 
     for (int s = 0; s < slices; ++s)
@@ -440,7 +447,7 @@ void PartialProcessor::process (const std::complex<float>* source, Routes destin
         }
         if (recordMovement) movementHistory[frameIndex][(size_t) s] = { anchor, running.smoothedShift, destinationHz };
         if (channel == 0) mappedAnchors[(size_t) s] = destinationHz;
-        const size_t route = (size_t) (s % 4);
+        const size_t route = (size_t) sequence.channelForSlice (s);
 
         if (resynth)
         {

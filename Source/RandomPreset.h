@@ -4,6 +4,7 @@
 #pragma once
 
 #include "modules/ModuleSpecs.h"
+#include "dsp/FrequencySplit.h"
 #include "parameters/TransferCurve.h"
 #include <array>
 #include <cmath>
@@ -22,14 +23,21 @@ struct RandomPreset
     };
 
     static Result generate (int count, juce::int64 seed, int slices, double frequencyLimit,
-                            std::array<int, 4> capacity = { 32, 32, 32, 32 })
+                            std::array<int, 4> capacity = { 32, 32, 32, 32 }, const dsp::ChannelSequence& sequence = {})
     {
         count = juce::jlimit (minimumEffects, maximumEffects, count);
-        const int channels = juce::jlimit (1, 4, slices);
+        std::array<int, 4> assigned {};
+        int channels = 0;
         const double limit = std::isfinite (frequencyLimit) ? juce::jlimit (40.0, 96000.0, frequencyLimit) : 22050.0;
         Result result;
         int available = 0;
-        for (int ch = 0; ch < channels; ++ch) { capacity[(size_t) ch] = juce::jlimit (0, 32, capacity[(size_t) ch]); available += capacity[(size_t) ch]; }
+        for (int ch = 0; ch < 4; ++ch)
+            if (sequence.usesChannel (ch, slices))
+            {
+                assigned[(size_t) channels++] = ch;
+                capacity[(size_t) ch] = juce::jlimit (0, 32, capacity[(size_t) ch]);
+                available += capacity[(size_t) ch];
+            }
         if (available < count) return result;
 
         // Decorrelate adjacent user/test seeds before JUCE's 48-bit generator.
@@ -48,8 +56,9 @@ struct RandomPreset
         int nextChannel = random.nextInt (channels);
         for (int index = 0; index < count; ++index)
         {
-            while (capacity[(size_t) nextChannel] == 0) nextChannel = (nextChannel + 1) % channels;
-            auto& chain = result.chains[(size_t) nextChannel]; --capacity[(size_t) nextChannel];
+            while (capacity[(size_t) assigned[(size_t) nextChannel]] == 0) nextChannel = (nextChannel + 1) % channels;
+            const auto destination = (size_t) assigned[(size_t) nextChannel];
+            auto& chain = result.chains[destination]; --capacity[destination];
             auto module = makeModule (*pool[(size_t) index % pool.size()], random, limit);
             int insertion = chain.getNumChildren();
             if (! dsp::isGenericEffect (module["type"].toString()))

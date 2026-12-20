@@ -45,6 +45,7 @@ public:
 
     void updateGlobalParameters (juce::AudioProcessorValueTreeState& apvts);
     void updateModuleChain (int channel, const juce::ValueTree& chainState);
+    void setChannelSequence (const ChannelSequence&);
     struct FormulaProgramEntry
     {
         juce::String uid, definition;
@@ -120,6 +121,9 @@ private:
     std::array<std::atomic<float>, 4> channelLevels {};
 
     // Freq split
+    ChannelSequence channelSequence;
+    bool assignedToRack (int slice, int rack) const noexcept
+    { return channelSequence.channelForSlice (slice) + 1 == rack; }
     bool soloMode { false };
     bool postPreview { false };
     std::atomic<int> soloChannel { 0 }; // 0-3

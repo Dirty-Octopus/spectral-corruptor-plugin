@@ -292,6 +292,32 @@ TEST_CASE ("Rack partial Energy Centroid follows a right-only source")
     CHECK (rightSlice.singleSine);
 }
 
+TEST_CASE ("Reassigned Partial slices start fresh without resetting retained stereo oscillators")
+{
+    constexpr int n = 1024, bins = n / 2 + 1, bin = 41;
+    constexpr double frequency = bin * 48000.0 / n;
+    Partial partial;
+    partial.prepare (48000, n, n / 4, 2, std::vector<float> (n, 1.0f), 1);
+    partial.setStages ({ partialStage (Partial::Type::Centroid, 100, 0, Partial::Mode::Resynth) });
+    partial.setFundamentalHz (frequency);
+    for (int frame = 0; frame < 2; ++frame)
+    {
+        if (frame == 1) partial.resetSlice (3);
+        partial.beginBlock();
+        for (int channel = 0; channel < 2; ++channel)
+            for (int slice : { 2, 3 })
+            {
+                std::vector<std::complex<float>> spectrum ((size_t) bins);
+                spectrum[bin] = { 1, 0 };
+                Partial::SliceContext context { slice, frequency, frequency, false };
+                partial.processSlice (spectrum.data(), bins, context, 24000, channel);
+                // A retained 41-bin oscillator advances 1/4 cycle per hop.
+                const auto expected = frame == 1 && slice == 2 ? std::complex<float> (0, 1) : std::complex<float> (1, 0);
+                REQUIRE (std::abs (spectrum[bin] - expected) < 1.0e-5f);
+            }
+    }
+}
+
 TEST_CASE ("Shared partial work buffers preserve private oscillator phases across stages and stereo")
 {
     constexpr int n = 1024, bins = n / 2 + 1, hop = 147;

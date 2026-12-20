@@ -4,6 +4,10 @@
 #include "PluginEditor.h"
 #include "gui/EditorContent.h"
 
+namespace {
+constexpr int minWidth = 1040, minHeight = 780, maxWidth = 1680, maxHeight = 1200;
+}
+
 SpectralCrrptEditor::SpectralCrrptEditor (SpectralCrrptProcessor& p)
     : AudioProcessorEditor (&p), processorRef (p)
 {
@@ -26,13 +30,16 @@ void SpectralCrrptEditor::timerCallback()
 
 void SpectralCrrptEditor::applyUiScale()
 {
-    const int logicalWidth = juce::roundToInt (getWidth() / uiScale);
-    const int logicalHeight = juce::roundToInt (getHeight() / uiScale);
-    uiScale = scrr::gui::UiScale::get() * .01;
-    content->setTransform (juce::AffineTransform::scale ((float) uiScale));
-    setResizeLimits (juce::roundToInt (1040 * uiScale), juce::roundToInt (780 * uiScale),
-                     juce::roundToInt (1680 * uiScale), juce::roundToInt (1200 * uiScale));
-    setSize (juce::roundToInt (logicalWidth * uiScale), juce::roundToInt (logicalHeight * uiScale));
+    {
+        // setResizeLimits can resize the editor before setSize applies the new scale.
+        // Keep the original logical layout through both callbacks.
+        const juce::ScopedValueSetter<bool> guard (applyingScale, true);
+        uiScale = scrr::gui::UiScale::get() * .01;
+        content->setTransform (juce::AffineTransform::scale ((float) uiScale));
+        setResizeLimits (juce::roundToInt (minWidth * uiScale), juce::roundToInt (minHeight * uiScale),
+                         juce::roundToInt (maxWidth * uiScale), juce::roundToInt (maxHeight * uiScale));
+        setSize (juce::roundToInt (content->getWidth() * uiScale), juce::roundToInt (content->getHeight() * uiScale));
+    }
     resized();
 }
 
@@ -44,6 +51,18 @@ void SpectralCrrptEditor::paint (juce::Graphics& g)
 
 void SpectralCrrptEditor::resized()
 {
-    // JUCE owns and positions the resize handle separately.
-    if (content) content->setBounds (0, 0, juce::roundToInt (getWidth() / uiScale), juce::roundToInt (getHeight() / uiScale));
+    if (! content || applyingScale) return;
+    // Rounded pixels can represent several logical sizes below 100%. Preserve
+    // each axis until a host or corner resize actually changes its pixel count.
+    const auto logical = [this] (int pixels, int previous, int minimum, int maximum)
+    {
+        if (juce::roundToInt (previous * uiScale) == pixels) return previous;
+        // Recover exact limits after a corner drag. At 26% the 1040 px minimum
+        // becomes 270 px, which would otherwise round back to 1038 px.
+        if (pixels <= juce::roundToInt (minimum * uiScale)) return minimum;
+        if (pixels >= juce::roundToInt (maximum * uiScale)) return maximum;
+        return juce::roundToInt (pixels / uiScale);
+    };
+    content->setSize (logical (getWidth(), content->getWidth(), minWidth, maxWidth),
+                      logical (getHeight(), content->getHeight(), minHeight, maxHeight));
 }

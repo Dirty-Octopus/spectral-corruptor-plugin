@@ -3,6 +3,7 @@
 
 #pragma once
 
+#include "FrequencySplit.h"
 #include <array>
 #include <complex>
 #include <memory>
@@ -24,7 +25,7 @@ namespace scrr::dsp {
 class PartialProcessor
 {
 public:
-    static constexpr int maxSlices = 64;
+    static constexpr int maxSlices = ChannelSequence::maxLength;
     static constexpr int maxStages = 64;
     enum class Type { Stretcher, StiffString, Centroid, PGrid, FGrid };
     enum class Mode { Scale, Resynth };
@@ -99,6 +100,8 @@ public:
     // Reservation for a rack instance with exactly one configured stage.
     static size_t estimatedPrivateBytes (int maxFramesPerBlock) noexcept;
     void reset() noexcept;
+    // Between blocks, discard only a slice that has left this rack.
+    void resetSlice (int slice) noexcept;
     // Call once before processing the block's channels in ascending order. The
     // Whole-frame processing links movement to the left channel. Rack slice
     // processing links Band Centre anchors; Energy Centroid follows each audio
@@ -121,7 +124,7 @@ public:
     // Colliding slices add complex values; they are never overwritten.
     void process (const std::complex<float>* source, Routes destinations, int bins,
                   int slices, float crossfade, double hostSampleRate,
-                  float frequencyLimit, int channel) noexcept;
+                  float frequencyLimit, int channel, const ChannelSequence& sequence = {}) noexcept;
     // Rack integration: the caller has already isolated this named slice and
     // carries its anchor through intervening ordinary spectral stages. In-place
     // processing is supported; no allocations occur here.

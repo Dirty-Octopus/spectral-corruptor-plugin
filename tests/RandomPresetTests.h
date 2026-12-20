@@ -57,6 +57,37 @@ TEST_CASE ("Random preset generation is seeded bounded varied and keeps generic 
     REQUIRE (scrr::RandomPreset::generate (4, 1, 1, 22050, { 3, 32, 32, 32 }).effectCount == 0);
 }
 
+TEST_CASE ("Random presets use the active sequence prefix and the modulated slice count")
+{
+    using namespace scrr::params;
+    auto p = testProcessor();
+    scrr::dsp::ChannelSequence order;
+    order.length = 3;
+    order.channels = { 3, 3, 1 };
+    p->setChannelSequence (order);
+    setParam (*p, id::freqSplitNumSplits, 2);
+    p->assignMacro (0, 0, {}, id::freqSplitNumSplits);
+    REQUIRE (p->getMacroMappings().size() == 1);
+    auto mapping = p->getMacroMappings().front();
+    mapping.setDepth (1.0 / 63.0, false);
+    p->updateMacroMapping (mapping);
+    REQUIRE (p->randomizePreset (6, 23));
+    REQUIRE (p->getModuleChain (4).getNumChildren() == 6);
+    setParam (*p, id::macros[0], 100);
+    REQUIRE (p->randomizePreset (6, 23));
+    REQUIRE (p->getModuleChain (2).getNumChildren() == 3);
+    REQUIRE (p->getModuleChain (4).getNumChildren() == 3);
+    REQUIRE (p->getChannelSequence() == order);
+    REQUIRE (p->undo());
+    REQUIRE (p->getModuleChain (4).getNumChildren() == 6);
+    REQUIRE (p->getChannelSequence() == order);
+
+    order.length = 1;
+    const auto single = scrr::RandomPreset::generate (6, 23, 64, 22050, { 32, 32, 32, 6 }, order);
+    REQUIRE (single.chains[3].getNumChildren() == 6);
+    REQUIRE (scrr::RandomPreset::generate (6, 23, 64, 22050, { 32, 32, 32, 5 }, order).effectCount == 0);
+}
+
 TEST_CASE ("Random preset preserves every global and modulation source while replacing effect bindings with Undo")
 {
     auto p = testProcessor();

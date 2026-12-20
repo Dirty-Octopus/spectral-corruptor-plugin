@@ -47,6 +47,8 @@ public:
     scrr::dsp::SpectralProcessor& getProcessor() noexcept { return spectralProcessor; }
     // Returned trees are detached copies. All rack writes go through these methods.
     juce::ValueTree getModuleChain (int channel) const;
+    scrr::dsp::ChannelSequence getChannelSequence() const;
+    void setChannelSequence (const scrr::dsp::ChannelSequence&);
     juce::ValueTree copyPresetState();
     // Replace CH audio effects only. Globals, Notes, sources and ALL are retained.
     bool randomizePreset (int effectCount);
@@ -130,6 +132,7 @@ private:
     std::atomic<uint64_t> modulatorRevision { 0 };
     mutable juce::CriticalSection stateLock;
     juce::ValueTree rackState { "RACK" };
+    scrr::dsp::ChannelSequence channelSequence;
     juce::String presetName { "Init" };
     juce::ValueTree presetRecovery;
     juce::ValueTree resetBaseline { "presetResetBaseline" };
@@ -151,7 +154,14 @@ private:
     double macroBase (const scrr::params::MacroMapping&) const;
     bool describeMacroTarget (scrr::params::MacroMapping&) const;
     void restoreMacroMappings (const juce::ValueTree&, const std::map<juce::String, juce::String>&);
-    struct RackSnapshot { std::array<juce::ValueTree, 5> chains; std::vector<scrr::params::MacroMapping> mappings; std::vector<scrr::params::ModulationSource> sources; scrr::dsp::SpectralProcessor::FormulaPrograms formulaPrograms; };
+    struct RackSnapshot
+    {
+        std::array<juce::ValueTree, 5> chains;
+        scrr::dsp::ChannelSequence channelSequence;
+        std::vector<scrr::params::MacroMapping> mappings;
+        std::vector<scrr::params::ModulationSource> sources;
+        scrr::dsp::SpectralProcessor::FormulaPrograms formulaPrograms;
+    };
     std::shared_ptr<const RackSnapshot> publishedRack, appliedRack;
     void publishRack (bool structureChanged);
     void consumeRack();

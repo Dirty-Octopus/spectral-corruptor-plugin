@@ -75,19 +75,22 @@ void SpectrogramDisplay::updateChannelBands()
     const int factor = scrr::params::oversampleFactorFromChoice (state);
     const int bins = magnitudes.size() >= 2 ? (int) magnitudes.size() : scrr::params::fftSizeValue (state) * factor / 2 + 1;
     const double fftRate = magnitudes.size() >= 2 ? spectrumRate : hostRate * factor;
+    const auto sequence = processor.getChannelSequence();
     if (slices <= 1 || plot.isEmpty())
     {
         if (! channelBands.isNull()) { channelBands = {}; bandRegions.clear(); repaint(); }
-        bandSlices = 0; return;
+        if (bandSequence != sequence) { bandSequence = sequence; repaint(); }
+        bandSlices = slices; return;
     }
-    if (bandThemeRevision == ThemeProfiles::get().revision() && bandSlices == slices && bandBins == bins && juce::approximatelyEqual (bandHostRate, hostRate) && juce::approximatelyEqual (bandFftRate, fftRate)
+    if (bandSequence == sequence && bandThemeRevision == ThemeProfiles::get().revision() && bandSlices == slices && bandBins == bins && juce::approximatelyEqual (bandHostRate, hostRate) && juce::approximatelyEqual (bandFftRate, fftRate)
         && juce::approximatelyEqual (bandCrossfade, crossfade) && channelBands.getWidth() == plot.getWidth() && channelBands.getHeight() == plot.getHeight()) return;
     bandThemeRevision = ThemeProfiles::get().revision();
+    bandSequence = sequence;
     bandSlices = slices; bandBins = bins; bandHostRate = hostRate; bandFftRate = fftRate; bandCrossfade = crossfade;
     channelBands = juce::Image (juce::Image::RGB, plot.getWidth(), plot.getHeight(), false);
     repaint();
     bandRegions.clear(); juce::Graphics g (channelBands);
-    const scrr::dsp::FrequencySplit mapping (hostRate, slices, crossfade);
+    const scrr::dsp::FrequencySplit mapping (hostRate, slices, crossfade, bandSequence);
     const int columns = history.getWidth();
     for (int x = 0; x < columns; ++x)
     {
@@ -158,9 +161,11 @@ void SpectrogramDisplay::paint (juce::Graphics& g)
     {
         const int midi = (int) std::round (69.0 + 12.0 * std::log2 (hoverHz / 440.0f));
         auto readout = juce::String (hoverHz, 1) + " Hz  /  " + juce::MidiMessage::getMidiNoteName (juce::jlimit (0, 127, midi), true, true, 3);
-        if (bandSlices > 1 && bandCrossfade > 0)
+        if (bandSlices == 1)
+            readout += "  /  CH " + juce::String (bandSequence.channelForSlice (0) + 1);
+        else if (bandSlices > 1 && bandCrossfade > 0)
         {
-            const scrr::dsp::FrequencySplit mapping (bandHostRate, bandSlices, bandCrossfade);
+            const scrr::dsp::FrequencySplit mapping (bandHostRate, bandSlices, bandCrossfade, bandSequence);
             const auto weights = mapping.weightsForBin (SpectrumScale::bin (hoverHz, bandBins, bandFftRate), bandBins, bandFftRate);
             for (int ch = 0; ch < 4; ++ch)
                 if (weights[(size_t) ch] > .005f)
@@ -178,7 +183,7 @@ void SpectrogramDisplay::paint (juce::Graphics& g)
                     break;
                 }
         }
-        const int width = juce::jmin (plot.getWidth() - 10, bandSlices > 1 ? 380 : 174);
+        const int width = juce::jmin (plot.getWidth() - 10, bandSlices > 1 ? 380 : 218);
         g.setColour (Theme::yellow()); g.fillRect (plot.getX() + 5, plot.getY() + 5, width, 22);
         Theme::text (g, readout, { plot.getX() + 11, plot.getY() + 5, width - 12, 22 }, 11, Theme::black(), true);
     }

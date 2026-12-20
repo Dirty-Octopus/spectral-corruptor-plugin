@@ -20,6 +20,10 @@ All plugin DSP, modules, GUI, macros, modulation, state/preset management and bu
 
 **The default build compiles but cannot process input audio.** It outputs only pink noise, including with internal bypass or Dry/Wet at zero. No activation string, DEMO entry or official `.sclicense` file can unlock the supplied placeholder. The official 48-hour Demo is unavailable in this source build. Implement your own backend before using your build. See [licensing integration](docs/LICENSING.md).
 
+## v0.2.7
+
+Use **CH SEQUENCE** to draw or type 1–64 channel numbers. The pattern repeats across frequency slices from low to high. For example, `431` routes five slices as `43143`. Each preset stores its sequence, and older presets default to `1234`. **SETTINGS → UI SCALE** accepts whole percentages from 25% to 200% and keeps the eight menu shortcuts.
+
 ## v0.2.6 - 2026-10-22
 
 This source edition includes the v0.2.6 editing improvements. Nearby curve points are retained on insertion; GRID X/Y independently use 1-64 divisions, with Command on macOS / Alt on Windows held during dragging to snap. Mapping response graphs start collapsed and have sliders plus editable numeric values. Formula opens a larger editable, resizable native window by default, or an internal plugin window selected in Settings. Colour slots provide a palette and a live HEX swatch.

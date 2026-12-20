@@ -3,6 +3,7 @@
 
 #pragma once
 #include "Theme.h"
+#include "ChannelSequencePanel.h"
 #include "ChannelTab.h"
 #include "LicensePanel.h"
 #include "SettingsPanel.h"
@@ -58,7 +59,7 @@ private:
     void releaseDragRows();
     void dragModulationOutput (const juce::String&, juce::Point<int>, bool);
     void refreshTheme();
-    void updateChannelColours();
+    int updateChannelRouting();
     void updateLicenseStatus();
     void refreshLanguage();
     void updateCardParameters();
@@ -110,6 +111,8 @@ private:
     juce::ComboBox fftSize, oversample, window;
     juce::ToggleButton bypass { "BYPASS" }, solo { "SOLO" }, post { "POST SPLIT" };
     ChannelTab tabs[4];
+    ChannelSequenceButton sequenceButton;
+    ChannelSequencePanel sequencePanel;
     scrr::params::HostBeat displayedBeat;
     scrr::params::BeatIndicatorClock indicatorClock;
     juce::TextButton add { "+ ADD EFFECT" };
@@ -150,13 +153,12 @@ private:
     bool removeTarget {}, copyDrag {}, invalidOrder {};
     double orderNoticeUntil {};
     int dropChannel {};
-    int shownSplits {};
+    int shownRoutingSlices {};
     int shownEffectiveSplits { 1 }, shownActualFFT {}, shownActualHop {};
     bool shownPartialSoloBypass {};
     bool shownResourceLimited {};
     size_t shownResourceRequired {}, shownResourceAvailable {}, shownResourceBudget {};
     float shownFrequencyLimit {};
     double shownRemapLimit {};
-    int shownUiScale { UiScale::get() };
 };
 } // namespace scrr::gui

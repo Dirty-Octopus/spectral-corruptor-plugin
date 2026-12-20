@@ -36,6 +36,7 @@ private:
     juce::Image channelBands;
     struct BandRegion { int channel, left, right; };
     std::vector<BandRegion> bandRegions;
+    scrr::dsp::ChannelSequence bandSequence;
     double bandHostRate {}, bandFftRate {};
     int bandSlices {}, bandBins {};
     float bandCrossfade { -1 };

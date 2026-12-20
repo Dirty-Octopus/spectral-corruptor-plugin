@@ -186,7 +186,40 @@ void SpectralProcessor::updateGlobalParameters (juce::AudioProcessorValueTreeSta
     }
     const bool previewChanged = poolFullPreview != (soloMode && ! postPreview) || poolSoloChannel != soloChannel.load();
     if (previewChanged) resourceConfigurationDirty = true;
-    if (sliceCountChanged || poolPlanChanged || previewChanged) syncSliceModules();
+    if (sliceCountChanged || poolPlanChanged || previewChanged || resourceConfigurationDirty) syncSliceModules();
+}
+
+void SpectralProcessor::setChannelSequence (const ChannelSequence& order)
+{
+    if (order == channelSequence) return;
+    channelSequence = order;
+    splitWeightsDirty = resourceConfigurationDirty = true;
+
+    // A reassigned slice can no longer use its old rack's history, even when
+    // the split count is modulated. Free it before the next pool admission.
+    for (int rack = 1; rack <= 4; ++rack)
+        for (auto& slot : chains[(size_t) rack])
+        {
+            bool retained = false;
+            for (int slice = 0; slice < ChannelSequence::maxLength; ++slice)
+            {
+                if (slot.partial)
+                {
+                    if (! assignedToRack (slice, rack)) slot.partial->resetSlice (slice);
+                    continue;
+                }
+                auto& clone = slot.sliceModules[(size_t) slice];
+                if (! clone) continue;
+                if (assignedToRack (slice, rack)) { retained = true; continue; }
+                clone.reset();
+                slot.ownedBytes -= estimateSpectralCloneBytes (slot.typeId, fft.getNumBins(), true);
+            }
+            if (! retained && slot.scratch)
+            {
+                slot.scratch.reset();
+                slot.ownedBytes = slot.primaryBytes;
+            }
+        }
 }
 
 bool SpectralProcessor::chainNeedsRebuild (int channel, const juce::ValueTree& chainState) const
@@ -614,19 +647,19 @@ void SpectralProcessor::syncSliceModules (bool reprepare)
             const size_t workspaceBytes = poolNeeded ? estimateSpectralWorkspaceBytes (slot.typeId, bins) : 0;
             size_t requiredClones = 0, missingClones = 0;
             if (slicePath)
-                for (int slice = (int) rack - 1; slice < numSplits; slice += 4)
-                    if (occupiedSliceMasks[(size_t) numSplits][(size_t) slice])
+                for (int slice = 0; slice < numSplits; ++slice)
+                    if (assignedToRack (slice, (int) rack) && occupiedSliceMasks[(size_t) numSplits][(size_t) slice])
                     {
                         ++requiredClones;
                         if (! slot.sliceModules[(size_t) slice]) ++missingClones;
                     }
             const size_t primaryAddition = wantedPrimaryBytes > slot.primaryBytes ? wantedPrimaryBytes - slot.primaryBytes : 0;
-            const size_t workspaceAddition = slicePath && workspaceBytes > 0 && ! slot.scratch ? workspaceBytes : 0;
+            const size_t workspaceAddition = requiredClones > 0 && ! slot.scratch ? workspaceBytes : 0;
             const size_t fixed = slot.ownedBytes + primaryAddition + workspaceAddition;
             const bool fits = fixed <= available && (missingClones == 0
                 || cloneBytes <= (available - fixed) / missingClones);
             const size_t required = cloneBytes == std::numeric_limits<size_t>::max() ? cloneBytes
-                : wantedPrimaryBytes + (slicePath ? workspaceBytes : 0) + requiredClones * cloneBytes;
+                : wantedPrimaryBytes + (requiredClones > 0 ? workspaceBytes : 0) + requiredClones * cloneBytes;
             if (! fits)
             {
                 if (reclaimUnusedClones())
@@ -666,8 +699,9 @@ void SpectralProcessor::syncSliceModules (bool reprepare)
                 used += workspaceAddition;
             }
             if (slicePath)
-                for (int slice = (int) rack - 1; slice < numSplits; slice += 4)
-                    if (occupiedSliceMasks[(size_t) numSplits][(size_t) slice]) addClone (slot, slice, cloneBytes);
+                for (int slice = 0; slice < numSplits; ++slice)
+                    if (assignedToRack (slice, (int) rack) && occupiedSliceMasks[(size_t) numSplits][(size_t) slice])
+                        addClone (slot, slice, cloneBytes);
             if (slot.parametersDirty)
                 for (auto& clone : slot.sliceModules) if (clone) clone->updateParameters (slot.state);
             slot.parametersDirty = false;
@@ -689,8 +723,8 @@ void SpectralProcessor::syncSliceModules (bool reprepare)
                 const size_t cloneBytes = estimateSpectralCloneBytes (slot.typeId, bins, true);
                 const size_t workspaceBytes = ! slot.scratch ? estimateSpectralWorkspaceBytes (slot.typeId, bins) : 0;
                 size_t missing = 0;
-                for (int slice = (int) rack - 1; slice < 64; slice += 4)
-                    if (plannedSliceMask[(size_t) slice] && ! slot.sliceModules[(size_t) slice]) ++missing;
+                for (int slice = 0; slice < ChannelSequence::maxLength; ++slice)
+                    if (assignedToRack (slice, (int) rack) && plannedSliceMask[(size_t) slice] && ! slot.sliceModules[(size_t) slice]) ++missing;
                 if (missing == 0 || used > effectCacheBudget || workspaceBytes > effectCacheBudget - used
                     || cloneBytes > (effectCacheBudget - used - workspaceBytes) / missing) continue;
                 if (workspaceBytes > 0)
@@ -699,8 +733,8 @@ void SpectralProcessor::syncSliceModules (bool reprepare)
                     slot.ownedBytes += workspaceBytes;
                     used += workspaceBytes;
                 }
-                for (int slice = (int) rack - 1; slice < 64; slice += 4)
-                    if (plannedSliceMask[(size_t) slice]) addClone (slot, slice, cloneBytes);
+                for (int slice = 0; slice < ChannelSequence::maxLength; ++slice)
+                    if (assignedToRack (slice, (int) rack) && plannedSliceMask[(size_t) slice]) addClone (slot, slice, cloneBytes);
             }
         }
     // Admission and prewarming change the space available to other rows.
@@ -800,7 +834,7 @@ void SpectralProcessor::recomputeSplitWeights (int numBins)
     sliceFirst.fill (numBins);
     sliceLast.fill (-1);
 
-    const FrequencySplit mapping (sampleRate, numSplits, crossfadePct);
+    const FrequencySplit mapping (sampleRate, numSplits, crossfadePct, channelSequence);
     for (int bin = 0; bin < numBins; ++bin)
     {
         const auto weights = mapping.weightsForBin (bin, numBins, sampleRate * oversampleFactor);
@@ -864,8 +898,9 @@ void SpectralProcessor::processSliceChain (int rack, const std::complex<float>* 
 {
     juce::ignoreUnused (audioChannel);
     std::fill_n (destination, bins, std::complex<float> {});
-    for (int slice = rack - 1; slice < numSplits; slice += 4)
+    for (int slice = 0; slice < numSplits; ++slice)
     {
+        if (! assignedToRack (slice, rack)) continue;
         if (sliceFirst[(size_t) slice] > sliceLast[(size_t) slice]) continue;
         std::fill (sliceBuffer.begin(), sliceBuffer.end(), std::complex<float> {});
         for (int b = sliceFirst[(size_t) slice]; b <= sliceLast[(size_t) slice]; ++b)

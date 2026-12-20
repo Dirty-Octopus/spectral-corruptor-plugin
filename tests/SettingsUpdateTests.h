@@ -3,6 +3,85 @@
 
 #pragma once
 
+TEST_CASE ("UI scale accepts typed percentages, rejects invalid edits and honours Escape")
+{
+    using Scale = scrr::gui::UiScale;
+    struct Restore { int original; ~Restore() { Scale::set (original); } } restore { Scale::get() };
+    const auto directory = juce::File::getCurrentWorkingDirectory().getNonexistentChildFile ("typed-scale", "");
+    struct Cleanup { juce::File path; ~Cleanup() { path.deleteRecursively(); } } cleanup { directory };
+    const auto file = directory.getChildFile ("scale.txt");
+    for (int p = 25; p <= 200; ++p)
+        REQUIRE (Scale::parse (juce::String (p) + "%", 0) == p);
+    Scale::set (100);
+    scrr::gui::SettingsPanel settings (directory.getChildFile ("language.txt"));
+    settings.setSize (600, 620);
+    auto* choices = dynamic_cast<juce::ComboBox*> (findID (settings, "ui-scale"));
+    REQUIRE (choices && choices->isTextEditable());
+    REQUIRE (choices->getText() == "100%");
+    choices->setText (" 87 % ", juce::sendNotificationSync);
+    REQUIRE (choices->getSelectedId() == 0);
+    REQUIRE (choices->getText() == "87%");
+    REQUIRE (Scale::read (file) == 87);
+    for (const auto* input : { "", "24", "201%", "125.5", "2e2", "79%%", "82x", "-70" })
+    {
+        choices->setText (input, juce::sendNotificationSync);
+        REQUIRE (choices->getText() == "87%");
+        REQUIRE (Scale::get() == 87);
+        REQUIRE (Scale::read (file) == 87);
+    }
+    if (juce::Desktop::getInstance().getDisplays().getPrimaryDisplay() == nullptr) return;
+    settings.addToDesktop (0); settings.setVisible (true); settings.toFront (true); pump();
+    auto* label = dynamic_cast<juce::Label*> (choices->getChildComponent (0)); REQUIRE (label);
+    choices->showEditor();
+    auto* field = label->getCurrentTextEditor(); REQUIRE (field);
+    field->setText ("142", false);
+    Scale::set (93); settings.tick(); // Another instance changed scale during the edit.
+    REQUIRE (label->getCurrentTextEditor() == field);
+    REQUIRE (field->getText() == "142");
+    field->keyPressed (juce::KeyPress (juce::KeyPress::escapeKey));
+    REQUIRE (waitForUI ([&] { return ! label->isBeingEdited(); }));
+    settings.tick();
+    REQUIRE (choices->getText() == "93%");
+    REQUIRE (Scale::get() == 93);
+    REQUIRE (Scale::read (file) == 87);
+    choices->showEditor();
+    field = label->getCurrentTextEditor(); REQUIRE (field);
+    field->setText ("119", false);
+    field->keyPressed (juce::KeyPress (juce::KeyPress::returnKey));
+    REQUIRE (waitForUI ([&] { return Scale::get() == 119; }));
+    REQUIRE (choices->getText() == "119%");
+    REQUIRE (Scale::read (file) == 119);
+}
+
+TEST_CASE ("UI scale round trips preserve custom window dimensions and exact resize limits")
+{
+    using Scale = scrr::gui::UiScale;
+    struct Restore { int original; ~Restore() { Scale::set (original); } } restore { Scale::get() };
+    Scale::set (100);
+    auto p = testProcessor();
+    const auto state = p->copyPresetState().toXmlString();
+    auto editor = std::unique_ptr<juce::AudioProcessorEditor> (p->createEditor());
+    editor->setSize (1191, 829);
+    auto* content = editor->getChildComponent (0); REQUIRE (content);
+    for (int percent : { 26, 137, 33, 199, 100, 26 })
+    {
+        Scale::set (percent);
+        REQUIRE (waitForUI ([&] { return editor->getWidth() == juce::roundToInt (1191 * percent * .01); }));
+        REQUIRE (editor->getHeight() == juce::roundToInt (829 * percent * .01));
+        REQUIRE (content->getWidth() == 1191 && content->getHeight() == 829);
+    }
+    auto* limits = editor->getConstrainer(); REQUIRE (limits);
+    editor->setSize (editor->getWidth(), limits->getMinimumHeight());
+    REQUIRE (content->getWidth() == 1191 && content->getHeight() == 780);
+    editor->setSize (limits->getMinimumWidth(), limits->getMinimumHeight());
+    REQUIRE (content->getWidth() == 1040 && content->getHeight() == 780);
+    editor->setSize (limits->getMaximumWidth(), limits->getMaximumHeight());
+    REQUIRE (content->getWidth() == 1680 && content->getHeight() == 1200);
+    Scale::set (100);
+    REQUIRE (waitForUI ([&] { return editor->getWidth() == 1680 && editor->getHeight() == 1200; }));
+    REQUIRE (p->copyPresetState().toXmlString() == state);
+}
+
 TEST_CASE ("Update worker ownership survives editor closure and ends with the last processor")
 {
     std::weak_ptr<scrr::updates::UpdateService> weak;

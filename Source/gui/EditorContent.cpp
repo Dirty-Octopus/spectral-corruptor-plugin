@@ -183,7 +183,6 @@ EditorContent::EditorContent (SpectralCrrptProcessor& p)
     fftSize.setComponentID ("fft-size");
     fftSize.setTooltip ("128-32768 samples. Legacy automation uses the original FFT Size host parameter (1024-8192). Larger sizes add latency.");
     oversample.setTooltip ("Actual oversampling multiplier. FFT size scales with it to preserve resolution.");
-    splitCount.setTooltip ("Logarithmic frequency slices, distributed across Ch 1-4. With 1 split only Ch 1 receives the full spectrum.");
     crossfade.setTooltip ("Blend adjacent frequency slices.");
     solo.setTooltip ("Audition the selected chain. Post Split auditions only its assigned bands.");
     dryWet.setTooltip ("Master effect blend; the dry signal is latency compensated.");
@@ -195,10 +194,24 @@ EditorContent::EditorContent (SpectralCrrptProcessor& p)
             auto* parameter = processor.getAPVTS().getParameter (scrr::params::id::channelEnabled[(size_t) i]);
             parameter->beginChangeGesture(); parameter->setValueNotifyingHost (parameter->getValue() > .5f ? 0.0f : 1.0f); parameter->endChangeGesture();
         };
-        tabs[i].setTooltip ("Click the dot to mute this band. Drop a stage here to move it; Cmd/Ctrl-drag duplicates.");
         tabs[i].setComponentID ("channel-" + juce::String (i + 1));
         addAndMakeVisible (tabs[i]);
     }
+    sequenceButton.onClick = [this]
+    {
+        cancelDrag();
+        browser.setVisible (false); macroPanel.setVisible (false); licensePanel.setVisible (false);
+        settingsPanel.setVisible (false); quickGuide.setVisible (false);
+        const int slices = updateChannelRouting();
+        sequencePanel.open (sequenceButton.getSequence(), slices);
+    };
+    sequencePanel.onApply = [this] (const scrr::dsp::ChannelSequence& sequence)
+    {
+        processor.setChannelSequence (sequence);
+        updateChannelRouting();
+    };
+    addAndMakeVisible (sequenceButton);
+    addChildComponent (sequencePanel);
     rack.addMouseListener (this, false);
     rackViewport.setViewedComponent (&rack, false); rackViewport.setScrollBarsShown (true, false); addAndMakeVisible (rackViewport);
     inspectorViewport.setViewedComponent (&inspector, false); inspectorViewport.setScrollBarsShown (true, false); addAndMakeVisible (inspectorViewport);
@@ -259,7 +272,7 @@ EditorContent::EditorContent (SpectralCrrptProcessor& p)
     modulationPage.openMappings = [this] (const juce::String& uid) { macroPanel.showSource (uid); };
     addAndMakeVisible (modulationButton); addChildComponent (modulationPage);
     setWantsKeyboardFocus (true);
-    setSize (1180, 820); updateChannelColours(); selectChannel (1);
+    setSize (1180, 820); selectChannel (1);
     undoButton.setEnabled (processor.canUndo()); redoButton.setEnabled (processor.canRedo());
     startTimerHz (30);
 }
@@ -282,11 +295,11 @@ void EditorContent::timerCallback()
         updateNotice.setVisible (newer);
         updateNotice.setButtonText (promptText ("Newer Version Available"));
     }
-    if (! guideConsidered && processor.getLicense().canProcessRealtime() && isShowing())
+    if (! guideConsidered && ! sequencePanel.isVisible() && processor.getLicense().canProcessRealtime() && isShowing())
     { guideConsidered = true; if (QuickGuide::shouldShow()) quickGuide.open(); }
     // A host/preset change invalidates the gesture before any preview rebuild
     // can adopt its revision and accidentally make a stale drop look current.
-    if (revision != processor.getStructureRevision()) { cancelDrag(); rebuildRack(); }
+    if (revision != processor.getStructureRevision()) { sequencePanel.setVisible (false); cancelDrag(); rebuildRack(); }
     if (draggingSource.isNotEmpty())
     {
         const auto sources = processor.getModulators();
@@ -307,7 +320,6 @@ void EditorContent::timerCallback()
     }
     undoButton.setEnabled (processor.canUndo()); redoButton.setEnabled (processor.canRedo());
     if (shownLanguage != PromptLanguage::get()) refreshLanguage();
-    if (shownUiScale != UiScale::get()) { shownUiScale = UiScale::get(); settingsPanel.refresh(); }
     if (std::abs (shownFrequencyLimit - processor.getFrequencyLimit()) > .5f)
     {
         displayedChain = processor.getModuleChain (channel);
@@ -315,6 +327,7 @@ void EditorContent::timerCallback()
         rebuildInspector(); resized();
         if (macroPanel.isVisible()) macroPanel.refresh();
     }
+    const int activeSlices = updateChannelRouting();
     if (! isShowing()) return;
     const double now = juce::Time::getMillisecondCounterHiRes();
     if (orderNotice.isVisible() && now >= orderNoticeUntil) orderNotice.setVisible (false);
@@ -326,7 +339,7 @@ void EditorContent::timerCallback()
     const float arrival = ease ((pageProgress - .30f) / .70f);
     card.setAlpha (arrival); inspectorViewport.setAlpha (arrival); enabled.setAlpha (arrival);
     const bool artworkVisible = card.isVisible() && ! quickGuide.isVisible() && ! licensePanel.isVisible()
-        && ! settingsPanel.isVisible() && ! macroPanel.isVisible() && ! browser.isVisible()
+        && ! settingsPanel.isVisible() && ! macroPanel.isVisible() && ! browser.isVisible() && ! sequencePanel.isVisible()
         && (! modulationPage.isVisible() || modulationPage.getAlpha() < .1f);
     if (artworkVisible)
     {
@@ -351,7 +364,6 @@ void EditorContent::timerCallback()
     for (auto& row : rows) row->tick (dt);
     processor.readHostBeat (displayedBeat);
     const float beatPhase = indicatorClock.tick (elapsed, displayedBeat);
-    const int activeSlices = (int) processor.getEffectiveValue (0, {}, scrr::params::id::freqSplitNumSplits, splitCount.getValue());
     const bool soloBypass = solo.getToggleState() && ! post.getToggleState();
     const auto resource = processor.getProcessor().getModuleResourceStatus (channel, selectedUid);
     if (shownEffectiveSplits != activeSlices || shownPartialSoloBypass != soloBypass || shownResourceLimited != resource.blocked
@@ -397,12 +409,7 @@ void EditorContent::timerCallback()
         if (current.isValid()) remapFormula.setState (current);
         remapFormula.refreshPreview();
     }
-    for (int i = 0; i < 4; ++i)
-    {
-        tabs[i].setActivity (processor.getAPVTS().getRawParameterValue (scrr::params::id::channelEnabled[(size_t) i])->load() > .5f,
-                             i < activeSlices);
-        tabs[i].setBeatPhase (beatPhase); tabs[i].tick (dt);
-    }
+    for (auto& tab : tabs) { tab.setBeatPhase (beatPhase); tab.tick (dt); }
     if (draggingUid.isNotEmpty() && rackViewport.getBounds().contains (dragPoint))
     {
         const int edge = dragPoint.y - rackViewport.getY();
@@ -441,7 +448,6 @@ void EditorContent::timerCallback()
                 if (state.hasProperty (control->getComponentID())) control->setValueFromState (state.getProperty (control->getComponentID()));
         }
     }
-    updateChannelColours();
     updateLicenseStatus();
     const auto legacyWindow = scrr::params::choice::windowType[juce::jlimit (0, 3,
         (int) processor.getAPVTS().getRawParameterValue (scrr::params::id::windowType)->load())] + " / L";
@@ -472,6 +478,8 @@ void EditorContent::updateLicenseStatus()
 void EditorContent::refreshLanguage()
 {
     shownLanguage = PromptLanguage::get(); settingsPanel.refresh(); licensePanel.refreshLanguage(); quickGuide.refresh();
+    shownRoutingSlices = 0;
+    if (sequencePanel.isVisible()) sequencePanel.refresh();
     orderNotice.setText (promptText ("GENERIC EFFECTS MUST STAY AT THE END OF THE CHAIN"), juce::dontSendNotification);
     updateLicenseStatus(); repaint();
 }
@@ -500,16 +508,47 @@ void EditorContent::updateCardParameters()
             card.setParameterPreview (child); break;
         }
 }
-void EditorContent::updateChannelColours()
+int EditorContent::updateChannelRouting()
 {
-    const int slices = (int) splitCount.getValue();
-    if (shownSplits == slices) return;
-    shownSplits = slices; inputSpectrum.repaint(); outputSpectrum.repaint();
+    using namespace scrr::params;
+    const auto& state = processor.getAPVTS();
+    const auto sequence = processor.getChannelSequence();
+    const auto base = state.getRawParameterValue (id::freqSplitNumSplits)->load();
+    const int slices = juce::jlimit (1, sequence.maxLength, (int) processor.getEffectiveValue (0, {}, id::freqSplitNumSplits, base));
+    const bool changed = sequence != sequenceButton.getSequence();
+    // Host automation only changes the preview. A replaced preset or a sequence
+    // changed in another editor invalidates this editor's uncommitted draft.
+    if (changed) sequencePanel.setVisible (false);
+    const bool refresh = changed || shownRoutingSlices != slices;
+    const bool chinese = shownLanguage == PromptLanguage::Language::chinese;
+    if (changed || shownRoutingSlices == 0)
+    {
+        sequenceButton.setSequence (sequence);
+        const auto first = juce::String (sequence.channelForSlice (0) + 1);
+        splitCount.setTooltip (chinese
+            ? juce::String::fromUTF8 (u8"对数频率切片按 CH SEQUENCE 循环分配。只有一个切片时，完整频谱分配给 CH ") + first
+            : "Logarithmic frequency slices follow CH SEQUENCE. With one slice, CH " + first + " receives the full spectrum.");
+    }
+    if (refresh)
+    {
+        shownRoutingSlices = slices;
+        if (sequencePanel.isVisible()) sequencePanel.setActiveSlices (slices);
+        inputSpectrum.repaint(); outputSpectrum.repaint();
+    }
+    std::array<int, 4> counts {};
+    for (int step = 0; step < slices; ++step) ++counts[(size_t) sequence.channelForSlice (step)];
     for (int i = 0; i < 4; ++i)
     {
-        const bool assigned = slices > 1 && i < slices;
-        tabs[i].setChannel (i, assigned);
+        const bool assigned = counts[(size_t) i] > 0;
+        tabs[i].setActivity (state.getRawParameterValue (id::channelEnabled[(size_t) i])->load() > .5f, assigned);
+        if (! refresh) continue;
+        tabs[i].setChannel (i, slices > 1 && assigned);
+        const auto routing = tabs[i].getButtonText() + "    " + juce::String (counts[(size_t) i]) + " / " + juce::String (slices);
+        tabs[i].setTooltip (routing + (chinese
+            ? juce::String::fromUTF8 (u8" 个切片\n点击圆点切换静音。拖入效果可移动，按住 Cmd/Ctrl 拖动可复制。")
+            : juce::String (" SLICES\nClick the dot to toggle mute. Drop a stage here to move it or Cmd/Ctrl-drag to copy.")));
     }
+    return slices;
 }
 void EditorContent::refreshMacroControls()
 {
@@ -603,6 +642,7 @@ void EditorContent::refreshTheme()
     orderNotice.setColour (juce::Label::outlineColourId, Theme::yellow());
     licenseButton.setColour (juce::TextButton::buttonColourId, processor.getLicense().canProcessRealtime() ? Theme::panel() : Theme::red());
     macroBar.refreshColours(); presets.refreshColours(); licensePanel.refreshColours();
+    if (sequencePanel.isVisible()) sequencePanel.refresh();
     inputSpectrum.refreshColours(); outputSpectrum.refreshColours();
     rebuildInspector(); resized(); sendLookAndFeelChange(); repaint();
 }
@@ -716,7 +756,7 @@ void EditorContent::selectChannel (int nextChannel)
 }
 void EditorContent::rebuildRack()
 {
-    shownEffectiveSplits = (int) processor.getEffectiveValue (0, {}, scrr::params::id::freqSplitNumSplits, splitCount.getValue());
+    shownEffectiveSplits = updateChannelRouting();
     shownPartialSoloBypass = solo.getToggleState() && ! post.getToggleState();
     displayedMappings = processor.getMacroMappings(); macroBar.refresh();
     if (macroPanel.isVisible()) macroPanel.refresh();
@@ -1040,6 +1080,7 @@ void EditorContent::cancelDrag (bool gestureFinished)
 }
 bool EditorContent::keyPressed (const juce::KeyPress& key)
 {
+    if (sequencePanel.isVisible()) return sequencePanel.keyPressed (key);
     if (key.getModifiers().isCommandDown() || key.getModifiers().isCtrlDown())
     {
         if (key.getTextCharacter() == 'z' || key.getTextCharacter() == 'Z')
@@ -1193,6 +1234,9 @@ void EditorContent::resized()
     modulationButton.setBounds (routing.removeFromRight (144).reduced (0, 2));
     for (auto& tab : tabs) tab.setBounds (routing.removeFromLeft (78).reduced (0, 2).withTrimmedRight (4));
     solo.setBounds (routing.removeFromLeft (76)); post.setBounds (routing.removeFromLeft (116));
+    routing.removeFromRight (8);
+    sequenceButton.setBounds (routing.removeFromRight (juce::jmin (184, routing.getWidth())).reduced (0, 2));
+    sequencePanel.setBounds (getLocalBounds());
     main.removeFromTop (8);
     rackArea = main.removeFromLeft (230); main.removeFromLeft (10); detailArea = main;
     auto chain = rackArea;
@@ -1324,6 +1368,7 @@ void EditorContent::paint (juce::Graphics& g)
 }
 void EditorContent::paintOverChildren (juce::Graphics& g)
 {
+    if (sequencePanel.isVisible()) return;
     if (draggingSource.isNotEmpty())
     {
         const int x = juce::jlimit (8, getWidth() - 269, dragPoint.x + 12);

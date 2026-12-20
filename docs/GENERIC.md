@@ -9,7 +9,7 @@
 - Compressor：立体声联动的峰值检测，Threshold、Ratio、Attack、Release、Knee、Makeup、Mix。
 - Distortion：Tube、Overdrive、Sin Fold、Lin Fold，加 Drive、Bias、Tone、Output、Mix。Tube 有非对称曲线，输出做 DC 抑制；可使用全局过采样降低高频折叠。
 
-CH 左边圆点可点击：已分配频段且启用的 CH 以固定 1 Hz 闪绿灯（亮 250 ms、暗 750 ms，硬切，无呼吸渐变），与音频和宿主播放状态无关。点击静音后常亮红灯；未分配频段的 CH 保持灰色，不闪烁。只有一个 Frequency Slice 时，CH 1 仍然闪绿灯，CH 2–4 灰色。灯没有黑色外框。静音使该 CH 的处理输出（含尾音）归零，并有约 5 ms 的增益过渡。Master Dry/Wet 的干声支路和宿主 Bypass 保留其原有全局作用。
+CH 左边圆点可点击：已分配频段且启用的 CH 以固定 1 Hz 闪绿灯（亮 250 ms、暗 750 ms，硬切，无呼吸渐变），与音频和宿主播放状态无关。点击静音后常亮红灯；未分配频段的 CH 保持灰色，不闪烁。只有一个 Frequency Slice 时，CH SEQUENCE 第一步指定的通道闪绿灯，其他通道灰色。默认第一步为 CH 1。灯没有黑色外框。静音使该 CH 的处理输出（含尾音）归零，并有约 5 ms 的增益过渡。Master Dry/Wet 的干声支路和宿主 Bypass 保留其原有全局作用。
 
 将效果拖到目标 CH 标签即可移动；Command（macOS）/ Control（Windows）拖拽为复制。右键效果 Copy，右键链空白 Paste。拖到右侧中心移除；复制手势不会触发移除。
 

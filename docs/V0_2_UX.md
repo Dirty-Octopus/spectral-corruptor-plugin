@@ -59,7 +59,7 @@ Cmd/Ctrl 点击切换单极／双极，右键深度条移除。原参数是基�
 配色有 Background、Panel、Field、Border、Text、Muted text、Inactive、Red accent、
 Yellow accent、Blue accent 十槽。输入六位 RGB HEX（可带 #），按名称保存多个方案；
 Default 保留为默认，随时重置。方案保存在当前用户本机 UI 偏好中并供实例共享，
-不随声音预设或工程传输。UI SCALE 25%-200%，25% 一档。
+不随声音预设或工程传输。从 v0.2.7 起，UI SCALE 可输入 25%–200% 的任意整数，按回车应用、Esc 取消，下拉菜单保留八个常用比例。
 
 激活后打开编辑器显示 Quick Guide；确认只关闭本次，勾选“以后不再显示”并确认才
 停用自动显示。设置可随时重开。指南跟随中英提示语言，覆盖效果拖动／删除和调制。
@@ -127,7 +127,7 @@ ignore Gain. Default Bell gains are neutral; combined boost is capped at +96 dB.
 
 Ten six-digit RGB HEX slots form named colour profiles. Profiles, UI scale and
 guide visibility are local user preferences, shared by instances rather than
-included in presets/projects. Reset restores the original palette. Quick Guide
+included in presets/projects. Reset restores the original palette. In v0.2.7, UI SCALE accepts any whole percentage from 25% to 200%. Press Enter to apply or Escape to cancel. Quick Guide
 appears after activation when the editor opens until Do not show again is checked
 and confirmed; Settings can reopen it. Both prompt languages are available.
 

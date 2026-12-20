@@ -289,6 +289,196 @@ TEST_CASE ("Spectrum band colours agree with the channel that processes a tone")
     REQUIRE (std::abs (unshifted) < std::abs (shifted) * .1);
 }
 
+TEST_CASE ("Channel sequence edits reroute the running FFT and per-slice Partial chains")
+{
+    using namespace scrr::params;
+    auto p = testProcessor();
+    setParam (*p, id::oversample, 0);
+    setParam (*p, id::fftSizeExtended, 5); // 2048 samples
+    for (int c = 0; c < 3; ++c) setParam (*p, id::channelEnabled[(size_t) c], 0);
+    p->addModule (4, "FrequencyShift");
+    const auto uid = p->getModuleChain (4).getChild (0)["uid"].toString();
+    p->setModuleParameter (4, uid, "shift", 187.5);
+    p->prepareToPlay (48000, 128);
+
+    // At four slices, 375 Hz is in slice 2 and 1500 Hz in slice 3.
+    // Measure their shifted components to verify that CH4's stage actually ran.
+    auto checkTones = [&] (bool low, bool high)
+    {
+        juce::AudioBuffer<float> block (2, 128);
+        juce::MidiBuffer midi;
+        std::complex<double> a {}, b {};
+        for (int base = 0; base < 8192; base += 128)
+        {
+            for (int i = 0; i < 128; ++i)
+            {
+                const double t = juce::MathConstants<double>::twoPi * (base + i) / 48000.0;
+                const float value = (float) (.1 * (std::sin (375 * t) + std::sin (1500 * t)));
+                block.setSample (0, i, value); block.setSample (1, i, value);
+            }
+            p->processBlock (block, midi);
+            if (base >= 4096) for (int i = 0; i < 128; ++i)
+            {
+                const double t = -juce::MathConstants<double>::twoPi * (base + i) / 48000.0;
+                const double value = block.getSample (0, i);
+                a += value * std::polar (1.0, 562.5 * t);
+                b += value * std::polar (1.0, 1687.5 * t);
+            }
+        }
+        REQUIRE (std::abs (std::abs (a) / 2048 - (low ? .1 : 0.0)) < .01);
+        REQUIRE (std::abs (std::abs (b) / 2048 - (high ? .1 : 0.0)) < .01);
+    };
+    checkTones (false, false);
+    scrr::dsp::ChannelSequence sequence;
+    sequence.length = 1; sequence.channels[0] = 3;
+    p->setChannelSequence (sequence);
+    checkTones (true, true);
+    setParam (*p, id::freqSplitNumSplits, 4);
+    sequence.length = 2; sequence.channels[1] = 0;
+    p->setChannelSequence (sequence);
+    checkTones (false, true); // 4, 1, 4, 1
+    p->addModule (4, "PartialStretcher"); // Neutral stretch forces per-slice processing.
+    checkTones (false, true);
+    std::swap (sequence.channels[0], sequence.channels[1]);
+    p->setChannelSequence (sequence);
+    checkTones (true, false); // 1, 4, 1, 4
+    p->getProcessor().setSoloChannel (3);
+    setParam (*p, id::freqSplitSolo, 1);
+    checkTones (true, true); // Full-spectrum audition ignores the sequence.
+    setParam (*p, id::freqSplitPostPreview, 1);
+    checkTones (true, false);
+}
+
+TEST_CASE ("Channel sequences survive undo, presets and host restore while legacy states use 1234")
+{
+    const scrr::dsp::ChannelSequence defaults;
+    auto p = testProcessor();
+    const auto legacy = p->copyPresetState();
+    REQUIRE (! legacy.hasProperty ("channelSequence"));
+    auto pattern = defaults;
+    pattern.length = 3;
+    pattern.channels[0] = 3; pattern.channels[1] = 0; pattern.channels[2] = 3;
+    p->setChannelSequence (pattern);
+    REQUIRE (p->isPresetDirty());
+    REQUIRE (p->undo());
+    REQUIRE (p->getChannelSequence() == defaults);
+    REQUIRE (p->redo());
+    REQUIRE (p->getChannelSequence() == pattern);
+
+    auto preset = p->copyPresetState();
+    REQUIRE (preset["channelSequence"].toString() == "414");
+    const auto xml = preset.createXml();
+    REQUIRE (xml != nullptr);
+    auto loaded = testProcessor();
+    REQUIRE (loaded->applyPreset (juce::ValueTree::fromXml (*xml)));
+    REQUIRE (loaded->getChannelSequence() == pattern);
+    REQUIRE (loaded->applyPreset (legacy));
+    REQUIRE (loaded->getChannelSequence() == defaults);
+
+    const auto longest = juce::String::repeatedString ("3412", 16);
+    preset.setProperty ("channelSequence", longest, nullptr);
+    REQUIRE (p->applyPreset (preset));
+    juce::MemoryBlock blob;
+    p->getStateInformation (blob);
+    loaded->setStateInformation (blob.getData(), (int) blob.getSize());
+    REQUIRE (loaded->getChannelSequence().length == 64);
+    REQUIRE (loaded->copyPresetState()["channelSequence"].toString() == longest);
+    for (const auto& invalid : juce::StringArray { "", "105", "3x4", longest + "1" })
+    {
+        loaded->setChannelSequence (pattern);
+        preset.setProperty ("channelSequence", invalid, nullptr);
+        REQUIRE (loaded->applyPreset (preset));
+        REQUIRE (loaded->getChannelSequence() == defaults);
+        REQUIRE (! loaded->copyPresetState().hasProperty ("channelSequence"));
+    }
+}
+
+TEST_CASE ("Channel sequence editor draws or types a draft and applies it to tabs and frozen spectra")
+{
+    using namespace scrr::gui;
+    auto p = testProcessor();
+    setParam (*p, scrr::params::id::freqSplitNumSplits, 4);
+    p->prepareToPlay (48000, 128);
+    auto editor = std::unique_ptr<juce::AudioProcessorEditor> (p->createEditor());
+    editor->setSize (1040, 780);
+    editor->setVisible (true);
+    auto* panel = findID (*editor, "channel-sequence-panel");
+    auto* entry = dynamic_cast<juce::Button*> (findID (*editor, "channel-sequence-button"));
+    REQUIRE (panel && entry && ! panel->isVisible());
+    auto* grid = findID (*panel, "sequence-grid");
+    auto* input = dynamic_cast<juce::TextEditor*> (findID (*panel, "sequence-input"));
+    auto* length = dynamic_cast<juce::Slider*> (findID (*panel, "sequence-length"));
+    auto click = [&] (const char* id)
+    {
+        auto* button = dynamic_cast<juce::Button*> (findID (*editor, id));
+        REQUIRE (button && button->isVisible() && button->isEnabled());
+        const auto centre = editor->getLocalPoint (button, button->getLocalBounds().getCentre());
+        REQUIRE (editor->getComponentAt (centre) == button);
+        button->triggerClick();
+    };
+    auto open = [&] {
+        click ("channel-sequence-button");
+        REQUIRE (waitForUI ([&] { return panel->isVisible(); }));
+        REQUIRE (grid && input && length);
+        REQUIRE (panel->getLocalBounds().contains (grid->getBounds()));
+    };
+    open();
+    REQUIRE (input->getText() == "1234");
+    REQUIRE (juce::approximatelyEqual (length->getMinimum(), 1.0));
+    const auto limit = p->getAPVTS().getParameter (scrr::params::id::freqSplitNumSplits)->getNormalisableRange().end;
+    REQUIRE (juce::approximatelyEqual (length->getMaximum(), (double) limit));
+    length->setValue (64, juce::sendNotificationSync);
+    REQUIRE (input->getText().length() == 64);
+    click ("sequence-ch4");
+    auto* brush = dynamic_cast<juce::Button*> (findID (*panel, "sequence-ch4"));
+    REQUIRE (waitForUI ([&] { return brush && brush->getToggleState(); }));
+    grid->mouseDown (mouse (*grid, { 15, 15 }));
+    grid->mouseDrag (mouse (*grid, { 125, 15 }, true));
+    REQUIRE (input->getText().startsWith ("4444"));
+    click ("sequence-cancel");
+    REQUIRE (waitForUI ([&] { return ! panel->isVisible(); }));
+    REQUIRE (p->getChannelSequence().isDefault());
+
+    auto strip = [&] (const char* id)
+    {
+        auto* display = dynamic_cast<SpectrogramDisplay*> (findID (*editor, id));
+        REQUIRE (display != nullptr);
+        display->setPaused (true);
+        return display->createComponentSnapshot (display->getLocalBounds()).getPixelAt (18, 31);
+    };
+    REQUIRE (strip ("input-spectrum") == Theme::channelColour (0));
+    REQUIRE (strip ("output-spectrum") == Theme::channelColour (0));
+    open();
+    REQUIRE (input->getText() == "1234");
+    auto* apply = findID (*panel, "sequence-apply");
+    input->selectAll();
+    input->insertTextAtCaret ("");
+    REQUIRE (waitForUI ([&] { return apply && ! apply->isEnabled(); }));
+    input->insertTextAtCaret ("442");
+    REQUIRE (waitForUI ([&] { return apply->isEnabled() && juce::approximatelyEqual (length->getValue(), 3.0); }));
+    REQUIRE (p->getChannelSequence().isDefault());
+    click ("sequence-apply");
+    REQUIRE (waitForUI ([&] { return ! panel->isVisible(); }));
+    REQUIRE (p->copyPresetState()["channelSequence"].toString() == "442");
+    REQUIRE (strip ("input-spectrum") == Theme::channelColour (3));
+    REQUIRE (strip ("output-spectrum") == Theme::channelColour (3));
+    auto lamp = [&] (const char* name)
+    {
+        auto* tab = dynamic_cast<ChannelTab*> (findID (*editor, name));
+        REQUIRE (tab != nullptr);
+        return tab->createComponentSnapshot (tab->getLocalBounds()).getPixelAt (11, tab->getHeight() / 2);
+    };
+    REQUIRE (waitForUI ([&] { return lamp ("channel-1") == Theme::inactive() && lamp ("channel-4") != Theme::inactive(); }));
+    setParam (*p, scrr::params::id::freqSplitNumSplits, 1);
+    REQUIRE (waitForUI ([&] { return lamp ("channel-2") == Theme::inactive() && lamp ("channel-4") != Theme::inactive(); }));
+    open();
+    REQUIRE (input->getText() == "442");
+    click ("sequence-reset");
+    REQUIRE (waitForUI ([&] { return input->getText() == "1234"; }));
+    REQUIRE (panel->keyPressed (juce::KeyPress (juce::KeyPress::returnKey)));
+    REQUIRE (p->getChannelSequence().isDefault());
+}
+
 TEST_CASE ("Editor destruction also destroys its entire timer-owning subtree")
 {
     for (int i = 0; i < 25; ++i)
@@ -1973,6 +2163,15 @@ int main (int argc, char** argv)
         dynamic_cast<juce::Button*> (findID (*editor, "macro-map-1"))->triggerClick(); pump (100); capture ("macro-mappings");
         findButton (*findID (*editor, "macro-mappings"), "CLOSE  x")->triggerClick(); pump (60);
         setParam (p, scrr::params::id::freqSplitNumSplits, 4); pump (100); capture ("split-channels");
+        auto* sequence = findID (*editor, "channel-sequence-panel");
+        dynamic_cast<juce::Button*> (findID (*editor, "channel-sequence-button"))->triggerClick();
+        if (! waitForUI ([&] { return sequence->isVisible(); })) return 1;
+        auto* pattern = dynamic_cast<juce::TextEditor*> (findID (*sequence, "sequence-input"));
+        pattern->setText ("41422312"); setParam (p, scrr::params::id::freqSplitNumSplits, 16);
+        pump (120); capture ("channel-sequence");
+        dynamic_cast<juce::Button*> (findID (*sequence, "sequence-apply"))->triggerClick();
+        pump (120); capture ("channel-sequence-applied");
+        p.setChannelSequence ({}); setParam (p, scrr::params::id::freqSplitNumSplits, 4); pump (100);
         auto* tab = dynamic_cast<scrr::gui::ChannelTab*> (findButton (*editor, "CH 2"));
         tab->setState (juce::Button::buttonOver); tab->tick (.1f); capture ("channel-hover");
         tab->setState (juce::Button::buttonNormal); tab->tick (.1f);

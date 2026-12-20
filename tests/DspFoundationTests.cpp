@@ -6,7 +6,9 @@
 #include "dsp/GainStage.h"
 #include "dsp/DryWetMixer.h"
 #include "dsp/FFTEngine.h"
+#include "dsp/FrequencySplit.h"
 #include "dsp/Oversampler.h"
+#include "dsp/PartialProcessor.h"
 #include "dsp/SpectralResourceBudget.h"
 #include "modules/ModuleInstance.h"
 #include "modules/ModuleSpecs.h"
@@ -26,6 +28,80 @@ static bool isFiniteBuffer (const juce::AudioBuffer<float>& buffer)
                 return false;
     }
     return true;
+}
+
+TEST_CASE ("Frequency slices repeat the selected channel order independently of the split count")
+{
+    using namespace scrr::dsp;
+    ChannelSequence sequence;
+    CHECK (sequence.isDefault());
+    for (int slice = 0; slice < 64; ++slice)
+        CHECK (sequence.channelForSlice (slice) == slice % 4);
+
+    sequence.length = 3;
+    sequence.channels = { 3, 3, 1 };
+    CHECK (! sequence.isDefault());
+    CHECK (sequence.usesChannel (3, 1));
+    CHECK (! sequence.usesChannel (1, 2));
+    CHECK (sequence.usesChannel (1, 3));
+    CHECK (! sequence.usesChannel (0, 64));
+    for (int slice = 0; slice < 64; ++slice)
+        CHECK (sequence.channelForSlice (slice) == (slice % 3 == 2 ? 1 : 3));
+
+    sequence.length = 1;
+    CHECK (! sequence.usesChannel (1, 64));
+    CHECK (sequence.channelForSlice (63) == 3);
+    sequence.length = 64;
+    sequence.channels[63] = 2;
+    CHECK (! sequence.usesChannel (2, 63));
+    CHECK (sequence.usesChannel (2, 64));
+    CHECK (sequence.channelForSlice (63) == 2);
+}
+
+TEST_CASE ("Custom routing sums adjacent crossfades and preserves Partial slice identity")
+{
+    using namespace scrr::dsp;
+    constexpr int n = 1024, bins = n / 2 + 1;
+    ChannelSequence sequence;
+    sequence.length = 3;
+    sequence.channels = { 2, 2, 0 };
+    PartialProcessor partial;
+    partial.prepare (48000, n, n / 4, 1, std::vector<float> (n, 1.0f), 1);
+    partial.setStages ({ PartialProcessor::Stage {} }); // Neutral Scale
+    std::array<std::complex<float>, bins> source {};
+    source.fill ({ .25f, -.5f });
+    std::array<std::array<std::complex<float>, bins>, 4> output {};
+    PartialProcessor::Routes routes {};
+    for (size_t c = 0; c < routes.size(); ++c) routes[c] = output[c].data();
+    bool adjacentSame = false, adjacentDifferent = false;
+    for (const int slices : { 1, 5, 64 })
+    {
+        const FrequencySplit split (48000, slices, 100, sequence);
+        partial.beginBlock();
+        partial.process (source.data(), routes, bins, slices, 100, 48000, 12000, 0, sequence);
+        for (int bin = 0; bin < bins; ++bin)
+        {
+            const auto parts = split.sliceWeightsForBin (bin, bins, 48000);
+            const auto weights = split.weightsForBin (bin, bins, 48000);
+            std::array<float, 4> expected {};
+            const auto rack = [] (int slice) -> size_t { return slice % 3 == 2 ? 0 : 2; };
+            expected[rack (parts.first)] = parts.firstWeight;
+            if (parts.secondWeight > 0 && parts.firstWeight > 0)
+            {
+                if (rack (parts.first) == rack (parts.second)) adjacentSame = true;
+                else adjacentDifferent = true;
+            }
+            if (parts.second >= 0) expected[rack (parts.second)] += parts.secondWeight;
+            if (bin == 0 || bin == bins - 1 || slices == 1) CHECK (std::abs (weights[2] - 1.0f) < 1.0e-6f);
+            for (size_t c = 0; c < routes.size(); ++c)
+            {
+                REQUIRE (std::abs (weights[c] - expected[c]) < 1.0e-6f);
+                REQUIRE (std::abs (output[c][(size_t) bin] - source[(size_t) bin] * expected[c]) < 1.0e-6f);
+            }
+        }
+    }
+    CHECK (adjacentSame);
+    CHECK (adjacentDifferent);
 }
 
 TEST_CASE ("Shared spectral scratch preserves independent clone histories and stereo phases")
